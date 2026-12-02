@@ -191,11 +191,9 @@ func (c *Client) CancelOrder(orderID string, symbol string) (CancelResponse, err
 	u.RawQuery = q.Encode()
 
 	req := &rt.Request{
-		Method: "DELETE",
-		URL:    u.String(),
-		Headers: map[string]string{
-			"Content-Type": "application/json",
-		},
+		Method:  "DELETE",
+		URL:     u.String(),
+		Headers: map[string]string{},
 	}
 
 	c.addAuthHeaders(req, "")
@@ -225,11 +223,9 @@ func (c *Client) CancelOrderByClientID(clientOrderID string, symbol string) (Can
 	u.RawQuery = q.Encode()
 
 	req := &rt.Request{
-		Method: "DELETE",
-		URL:    u.String(),
-		Headers: map[string]string{
-			"Content-Type": "application/json",
-		},
+		Method:  "DELETE",
+		URL:     u.String(),
+		Headers: map[string]string{},
 	}
 
 	c.addAuthHeaders(req, "")
@@ -259,11 +255,9 @@ func (c *Client) CancelAlgoOrder(orderID string, symbol string) (CancelResponse,
 	u.RawQuery = q.Encode()
 
 	req := &rt.Request{
-		Method: "DELETE",
-		URL:    u.String(),
-		Headers: map[string]string{
-			"Content-Type": "application/json",
-		},
+		Method:  "DELETE",
+		URL:     u.String(),
+		Headers: map[string]string{},
 	}
 
 	c.addAuthHeaders(req, "")
@@ -293,11 +287,9 @@ func (c *Client) CancelAlgoOrderByClientID(clientOrderID string, symbol string) 
 	u.RawQuery = q.Encode()
 
 	req := &rt.Request{
-		Method: "DELETE",
-		URL:    u.String(),
-		Headers: map[string]string{
-			"Content-Type": "application/json",
-		},
+		Method:  "DELETE",
+		URL:     u.String(),
+		Headers: map[string]string{},
 	}
 
 	c.addAuthHeaders(req, "")
@@ -328,11 +320,9 @@ func (c *Client) CancelAllPendingOrders(symbol string) (CancelResponse, error) {
 	}
 
 	req := &rt.Request{
-		Method: "DELETE",
-		URL:    u.String(),
-		Headers: map[string]string{
-			"Content-Type": "application/json",
-		},
+		Method:  "DELETE",
+		URL:     u.String(),
+		Headers: map[string]string{},
 	}
 
 	c.addAuthHeaders(req, "")
@@ -363,11 +353,9 @@ func (c *Client) CancelAllPendingAlgoOrders(symbol string) (CancelResponse, erro
 	}
 
 	req := &rt.Request{
-		Method: "DELETE",
-		URL:    u.String(),
-		Headers: map[string]string{
-			"Content-Type": "application/json",
-		},
+		Method:  "DELETE",
+		URL:     u.String(),
+		Headers: map[string]string{},
 	}
 
 	c.addAuthHeaders(req, "")

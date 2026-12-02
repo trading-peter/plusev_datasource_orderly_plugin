@@ -20,6 +20,20 @@ func (c *Client) isAuthenticated() bool {
 
 // addAuthHeaders adds Orderly authentication headers to a request
 func (c *Client) addAuthHeaders(req *rt.Request, body string) {
+	if req.Headers == nil {
+		req.Headers = make(map[string]string)
+	}
+
+	// Orderly's API authentication rules require a content type on every
+	// request and refuse anything else with code -1005: a JSON body goes out
+	// as application/json, while bodiless GET and DELETE requests must set
+	// application/x-www-form-urlencoded.
+	if body != "" {
+		req.Headers["Content-Type"] = "application/json"
+	} else {
+		req.Headers["Content-Type"] = "application/x-www-form-urlencoded"
+	}
+
 	if !c.isAuthenticated() {
 		return // No authentication configured
 	}
@@ -46,13 +60,8 @@ func (c *Client) addAuthHeaders(req *rt.Request, body string) {
 	orderlyKey := fmt.Sprintf("ed25519:%s", publicKeyBase58)
 
 	// Set headers
-	if req.Headers == nil {
-		req.Headers = make(map[string]string)
-	}
-
 	req.Headers["orderly-timestamp"] = strconv.FormatInt(timestamp, 10)
 	req.Headers["orderly-account-id"] = c.accountID
 	req.Headers["orderly-key"] = orderlyKey
 	req.Headers["orderly-signature"] = signatureBase64
-	req.Headers["Content-Type"] = "application/json"
 }
