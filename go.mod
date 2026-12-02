@@ -4,7 +4,7 @@ go 1.25.1
 
 require (
 	github.com/mr-tron/base58 v1.2.0
-	github.com/plusev-terminal/go-plugin-common/v2 v2.1.0
+	github.com/plusev-terminal/go-plugin-common/v2 v2.3.0
 )
 
 require (
@@ -19,5 +19,3 @@ require (
 	golang.org/x/sys v0.36.0 // indirect
 	golang.org/x/text v0.29.0 // indirect
 )
-
-replace github.com/plusev-terminal/go-plugin-common => ../plusev/go-plugin-common
