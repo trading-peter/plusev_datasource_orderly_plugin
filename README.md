@@ -36,7 +36,7 @@ The plugin requires the following configuration:
 ## API Limits
 
 - Public endpoints: 10 requests per second per IP
-- TradingView history: 10 requests per second per IP
+- TradingView history: 5 requests per 10 seconds per IP
 - WebSocket connections: Account-based limits
 
 ## Building

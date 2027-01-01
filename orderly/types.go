@@ -171,19 +171,40 @@ type OrdersResponse struct {
 }
 
 // OrderRow represents an order in OrdersResponse.Data.Rows.
-// Fields are kept permissive to match Orderly API variations.
+//
+// The order type is `type` and the filled quantity is `executed` — NOT the
+// `order_type` / `executed_qty` of the create request. Observed live
+// 2026-12-09: with the old tags every row parsed as type "unknown" and a
+// FILLED market order reported executed 0. Orderly documents three spellings
+// of the filled quantity on this row; they agree, so ExecutedFilled picks the
+// first non-zero one.
 type OrderRow struct {
-	OrderID       StringOrNumber `json:"order_id"`
-	Symbol        string         `json:"symbol"`
-	Side          string         `json:"side"`
-	OrderType     string         `json:"order_type"`
-	Price         float64        `json:"price"`
-	Quantity      float64        `json:"quantity"`
-	ExecutedQty   float64        `json:"executed_qty"`
-	Status        string         `json:"status"`
-	CreatedTime   int64          `json:"created_time"`
-	UpdatedTime   int64          `json:"updated_time"`
-	ClientOrderID string         `json:"client_order_id"`
+	OrderID               StringOrNumber `json:"order_id"`
+	Symbol                string         `json:"symbol"`
+	Side                  string         `json:"side"`
+	Type                  string         `json:"type"`
+	Price                 float64        `json:"price"`
+	Quantity              float64        `json:"quantity"`
+	Executed              float64        `json:"executed"`
+	ExecutedQuantity      float64        `json:"executed_quantity"`
+	TotalExecutedQuantity float64        `json:"total_executed_quantity"`
+	AverageExecutedPrice  float64        `json:"average_executed_price"`
+	ReduceOnly            bool           `json:"reduce_only"`
+	Status                string         `json:"status"`
+	CreatedTime           int64          `json:"created_time"`
+	UpdatedTime           int64          `json:"updated_time"`
+	ClientOrderID         string         `json:"client_order_id"`
+}
+
+// ExecutedFilled returns the filled quantity of the order.
+func (o OrderRow) ExecutedFilled() float64 {
+	for _, v := range []float64{o.Executed, o.ExecutedQuantity, o.TotalExecutedQuantity} {
+		if v != 0 {
+			return v
+		}
+	}
+
+	return 0
 }
 
 // AlgoOrdersResponse represents the response from GET /v1/algo/orders.

@@ -79,8 +79,9 @@ func productionNetworkTargets() []m.NetworkTargetRule {
 // orderlyRestLimits declares Orderly's published per-endpoint budgets for
 // one REST host. Private endpoints are keyed per Orderly Key
 // (PerCredential); public market-data endpoints are per IP (default
-// per-host scope). Bursts are left at the window's limit (bucket = one
-// full window), matching the docs' per-window quotas.
+// per-host scope). Bursts default to the window's limit, which suits
+// venues that refill a bucket; kline-history is the exception because
+// Orderly counts it per rolling window.
 func orderlyRestLimits() []m.RateLimitRule {
 	return []m.RateLimitRule{
 		// Public market data — budgets per IP address.
@@ -92,6 +93,12 @@ func orderlyRestLimits() []m.RateLimitRule {
 			ForPaths("/v1/kline"), // 10 req/1s: restful-api/public/get-kline
 		m.NewRateLimitRule("kline-history", 5, 10*time.Second).
 			WithLabel("Kline history (per IP)").
+			// Burst 2, not the default full window: the bucket also refills during
+			// the window, so a full-window bucket sent 6 calls in 8.6 s against the
+			// venue's 5 per 10 s and took a 429 on the 6th (2026-12-03). The
+			// non-trading share of a burst-2 bucket is 1 token: at most 4 calls in
+			// any 10 s.
+			WithBurst(2).
 			ForPaths("/v1/tv/kline_history"), // 5 req/10s per IP: restful-api/public/get-kline-history
 
 		// Private endpoints — budgets per Orderly Key. Paths whose budget

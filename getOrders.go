@@ -25,12 +25,25 @@ func normalizeOrderlySide(side string) acct.OrderSide {
 	}
 }
 
-func normalizeOrderlyType(orderType string) acct.OrderType {
-	s := strings.ToUpper(strings.TrimSpace(orderType))
+// orderlyToken upper-cases a venue enum and unifies its separators so
+// "tp-sl", "TP SL" and "TP_SL" compare equal.
+func orderlyToken(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
 	s = strings.ReplaceAll(s, " ", "_")
-	s = strings.ReplaceAll(s, "-", "_")
-	switch s {
-	case "LIMIT":
+
+	return strings.ReplaceAll(s, "-", "_")
+}
+
+// normalizeOrderlyType maps an Orderly order/algo type onto the contract's
+// OrderType. Only contract constants come out: venue types without a
+// contract equivalent (CLOSE_POSITION, BRACKET, TP_SL envelopes, ...) are
+// OrderTypeUnknown — callers keep the native string in Components/Extra.
+//
+// POST_ONLY, IOC and FOK are limit orders whose time-in-force the venue
+// encodes in the type; orderlyTimeInForce carries that part.
+func normalizeOrderlyType(orderType string) acct.OrderType {
+	switch orderlyToken(orderType) {
+	case "LIMIT", "POST_ONLY", "IOC", "FOK":
 		return acct.OrderTypeLimit
 	case "MARKET":
 		return acct.OrderTypeMarket
@@ -48,22 +61,46 @@ func normalizeOrderlyType(orderType string) acct.OrderType {
 		return acct.OrderTypeTakeProfitMarket
 	case "TRAILING_STOP":
 		return acct.OrderTypeTrailingStop
-	case "BRACKET":
-		return acct.OrderTypeUnknown
-	case "POSITIONAL_TPSL":
-		return acct.OrderTypeUnknown
-	case "":
-		return acct.OrderTypeUnknown
 	default:
-		return acct.OrderType(strings.ToLower(s))
+		return acct.OrderTypeUnknown
 	}
 }
 
+// nativeOrderlyType is the venue's own type string, lower-cased, for the
+// Components/Extra bags ("unknown" when the venue sent none).
+func nativeOrderlyType(raw string) string {
+	t := strings.ToLower(orderlyToken(raw))
+	if t == "" {
+		return "unknown"
+	}
+
+	return t
+}
+
+// orderlyTimeInForce returns the time-in-force an Orderly order type encodes
+// (POST_ONLY / IOC / FOK); empty for every other type.
+func orderlyTimeInForce(orderType string) acct.TimeInForce {
+	switch orderlyToken(orderType) {
+	case "POST_ONLY":
+		return acct.TimeInForcePostOnly
+	case "IOC":
+		return acct.TimeInForceIOC
+	case "FOK":
+		return acct.TimeInForceFOK
+	default:
+		return ""
+	}
+}
+
+// isOrderlyTPSL reports whether the algo order is a TP/SL envelope. The
+// envelope itself is not an order — its TAKE_PROFIT / STOP_LOSS children are.
 func isOrderlyTPSL(orderType string) bool {
-	s := strings.ToUpper(strings.TrimSpace(orderType))
-	s = strings.ReplaceAll(s, " ", "_")
-	s = strings.ReplaceAll(s, "-", "_")
-	return s == "TP_SL" || s == "TPSL"
+	switch orderlyToken(orderType) {
+	case "TP_SL", "TPSL", "POSITIONAL_TP_SL", "POSITIONAL_TPSL":
+		return true
+	default:
+		return false
+	}
 }
 
 func normalizeOrderlyStatus(status string) acct.OrderStatus {
@@ -107,6 +144,146 @@ func normalizeOrderlyTriggerSource(t string) acct.TriggerSource {
 	}
 }
 
+// optionalOrderlyPrice formats a venue price for the normalized shape: Orderly
+// sends 0 for "no price" (market orders, trigger-less envelopes), and the
+// contract wants "" there, never "0".
+func optionalOrderlyPrice(v float64) string {
+	return acct.OptionalPrice(fmt.Sprintf("%.15g", v))
+}
+
+// mapOrderlyOrderRow normalizes one /v1/orders row.
+func mapOrderlyOrderRow(o orderly.OrderRow) acct.Order {
+	executed := o.ExecutedFilled()
+	tif := orderlyTimeInForce(o.Type)
+
+	order := acct.Order{
+		OrderID:           string(o.OrderID),
+		ClientOrderID:     o.ClientOrderID,
+		Symbol:            o.Symbol,
+		Side:              normalizeOrderlySide(o.Side),
+		Type:              normalizeOrderlyType(o.Type),
+		Status:            normalizeOrderlyStatus(o.Status),
+		Price:             optionalOrderlyPrice(o.Price),
+		Quantity:          fmt.Sprintf("%.15g", o.Quantity),
+		ExecutedQuantity:  fmt.Sprintf("%.15g", executed),
+		RemainingQuantity: fmt.Sprintf("%.15g", o.Quantity-executed),
+		AveragePrice:      optionalOrderlyPrice(o.AverageExecutedPrice),
+		TimeInForce:       tif,
+		PostOnly:          tif == acct.TimeInForcePostOnly,
+		ReduceOnly:        o.ReduceOnly,
+		Components:        map[string]string{},
+		Extra: map[string]any{
+			"order_category": "normal",
+			"native_type":    nativeOrderlyType(o.Type),
+		},
+	}
+
+	if o.CreatedTime > 0 {
+		order.CreatedAt = time.UnixMilli(o.CreatedTime)
+	}
+
+	if o.UpdatedTime > 0 {
+		order.UpdatedAt = time.UnixMilli(o.UpdatedTime)
+	}
+
+	return order
+}
+
+// mapOrderlyAlgoRow normalizes one algo row (a stop, or a TAKE_PROFIT /
+// STOP_LOSS leg). Price is the limit price only — the trigger lives in
+// TriggerPrice, and an absent price is "".
+func mapOrderlyAlgoRow(a orderly.AlgoOrderRow, category string) acct.Order {
+	executed := a.ExecutedQuantity
+
+	if executed == 0 {
+		executed = a.TotalExecutedQuantity
+	}
+
+	algoType := normalizeOrderlyType(a.AlgoType)
+	baseType := normalizeOrderlyType(a.Type)
+	orderType := baseType
+
+	algoTypeLabel := nativeOrderlyType(a.AlgoType)
+
+	if algoType != acct.OrderTypeUnknown {
+		orderType = algoType
+		algoTypeLabel = string(algoType)
+	}
+
+	status := a.AlgoStatus
+
+	if strings.TrimSpace(status) == "" {
+		status = a.Status
+	}
+
+	order := acct.Order{
+		OrderID:           string(a.AlgoOrderID),
+		Symbol:            a.Symbol,
+		Side:              normalizeOrderlySide(a.Side),
+		Type:              orderType,
+		Status:            normalizeOrderlyStatus(status),
+		Price:             optionalOrderlyPrice(a.Price),
+		Quantity:          fmt.Sprintf("%.15g", a.Quantity),
+		ExecutedQuantity:  fmt.Sprintf("%.15g", executed),
+		RemainingQuantity: fmt.Sprintf("%.15g", a.Quantity-executed),
+		AveragePrice:      optionalOrderlyPrice(a.AverageExecutedPrice),
+		ReduceOnly:        a.ReduceOnly,
+		TriggerPrice:      optionalOrderlyPrice(a.TriggerPrice),
+		TriggerSource:     normalizeOrderlyTriggerSource(a.TriggerPriceType),
+		Components: map[string]string{
+			"trigger_status":          a.TriggerStatus,
+			"trigger_time":            fmt.Sprintf("%d", a.TriggerTime),
+			"total_fee":               fmt.Sprintf("%.15g", a.TotalFee),
+			"realized_pnl":            fmt.Sprintf("%.15g", a.RealizedPnl),
+			"total_executed_quantity": fmt.Sprintf("%.15g", a.TotalExecutedQuantity),
+			"visible_quantity":        fmt.Sprintf("%.15g", a.VisibleQuantity),
+			"base_type":               nativeOrderlyType(a.Type),
+		},
+		Extra: map[string]any{
+			"order_category":         category,
+			"algo_type":              algoTypeLabel,
+			"is_triggered":           a.IsTriggered,
+			"is_activated":           a.IsActivated,
+			"root_algo_order_id":     string(a.RootAlgoOrderID),
+			"parent_algo_order_id":   string(a.ParentAlgoOrderID),
+			"root_algo_order_status": a.RootAlgoOrderStatus,
+			"order_tag":              a.OrderTag,
+			"fee_asset":              a.FeeAsset,
+		},
+	}
+
+	if a.CreatedTime > 0 {
+		order.CreatedAt = time.UnixMilli(a.CreatedTime)
+	}
+
+	if a.UpdatedTime > 0 {
+		order.UpdatedAt = time.UnixMilli(a.UpdatedTime)
+	}
+
+	return order
+}
+
+// appendOrderlyAlgoOrder flattens one algo tree into orders: activated rows
+// only, TP/SL envelopes that carry children are dropped (their legs are the
+// orders), children are appended recursively.
+func appendOrderlyAlgoOrder(orders []acct.Order, a orderly.AlgoOrderRow, category string) []acct.Order {
+	if !a.IsActivated {
+		return orders
+	}
+
+	isEnvelope := (isOrderlyTPSL(a.AlgoType) || isOrderlyTPSL(a.Type)) && len(a.ChildOrders) > 0
+
+	if !isEnvelope {
+		orders = append(orders, mapOrderlyAlgoRow(a, category))
+	}
+
+	for _, child := range a.ChildOrders {
+		orders = appendOrderlyAlgoOrder(orders, child, "algo_child")
+	}
+
+	return orders
+}
+
 func (p *OrderlyPlugin) handleGetOrders(params map[string]any) plugin.Response {
 	if p.client == nil {
 		return plugin.ErrorResponseMsg("client not initialized")
@@ -140,125 +317,12 @@ func (p *OrderlyPlugin) handleGetOrders(params map[string]any) plugin.Response {
 	// Merge normal + algo orders into a single response list
 	orders := make([]acct.Order, 0, len(ordersResp.Data.Rows)+len(algoOrdersResp.Data.Rows))
 
-	// Add normal orders
 	for _, o := range ordersResp.Data.Rows {
-		remaining := o.Quantity - o.ExecutedQty
-		orderType := normalizeOrderlyType(o.OrderType)
-		orderStatus := normalizeOrderlyStatus(o.Status)
-
-		order := acct.Order{
-			OrderID:           string(o.OrderID),
-			ClientOrderID:     o.ClientOrderID,
-			Symbol:            o.Symbol,
-			Side:              normalizeOrderlySide(o.Side),
-			Type:              orderType,
-			Status:            orderStatus,
-			Price:             fmt.Sprintf("%.15g", o.Price),
-			Quantity:          fmt.Sprintf("%.15g", o.Quantity),
-			ExecutedQuantity:  fmt.Sprintf("%.15g", o.ExecutedQty),
-			RemainingQuantity: fmt.Sprintf("%.15g", remaining),
-			Components:        map[string]string{},
-			Extra: map[string]any{
-				"order_category": "normal",
-			},
-		}
-		if o.CreatedTime > 0 {
-			order.CreatedAt = time.UnixMilli(o.CreatedTime)
-		}
-		if o.UpdatedTime > 0 {
-			order.UpdatedAt = time.UnixMilli(o.UpdatedTime)
-		}
-
-		orders = append(orders, order)
-	}
-
-	// Add algo orders
-	var appendAlgoOrder func(a orderly.AlgoOrderRow, category string)
-
-	appendAlgoOrder = func(a orderly.AlgoOrderRow, category string) {
-		if !a.IsActivated {
-			return
-		}
-
-		executed := a.ExecutedQuantity
-
-		if executed == 0 {
-			executed = a.TotalExecutedQuantity
-		}
-
-		remaining := a.Quantity - executed
-		algoType := normalizeOrderlyType(a.AlgoType)
-		baseType := normalizeOrderlyType(a.Type)
-		orderType := baseType
-
-		if algoType != acct.OrderTypeUnknown {
-			orderType = algoType
-		}
-
-		isTPSL := isOrderlyTPSL(a.AlgoType) || isOrderlyTPSL(a.Type)
-		hasChildren := len(a.ChildOrders) > 0
-
-		status := a.AlgoStatus
-
-		if strings.TrimSpace(status) == "" {
-			status = a.Status
-		}
-
-		if !(isTPSL && hasChildren) {
-			order := acct.Order{
-				OrderID:           string(a.AlgoOrderID),
-				Symbol:            a.Symbol,
-				Side:              normalizeOrderlySide(a.Side),
-				Type:              orderType,
-				Status:            normalizeOrderlyStatus(status),
-				Price:             fmt.Sprintf("%.15g", a.TriggerPrice),
-				Quantity:          fmt.Sprintf("%.15g", a.Quantity),
-				ExecutedQuantity:  fmt.Sprintf("%.15g", executed),
-				RemainingQuantity: fmt.Sprintf("%.15g", remaining),
-				ReduceOnly:        a.ReduceOnly,
-				TriggerPrice:      fmt.Sprintf("%.15g", a.TriggerPrice),
-				TriggerSource:     normalizeOrderlyTriggerSource(a.TriggerPriceType),
-				Components: map[string]string{
-					"trigger_status":          a.TriggerStatus,
-					"trigger_time":            fmt.Sprintf("%d", a.TriggerTime),
-					"average_executed_price":  fmt.Sprintf("%.15g", a.AverageExecutedPrice),
-					"total_fee":               fmt.Sprintf("%.15g", a.TotalFee),
-					"realized_pnl":            fmt.Sprintf("%.15g", a.RealizedPnl),
-					"total_executed_quantity": fmt.Sprintf("%.15g", a.TotalExecutedQuantity),
-					"visible_quantity":        fmt.Sprintf("%.15g", a.VisibleQuantity),
-					"base_type":               string(baseType),
-				},
-				Extra: map[string]any{
-					"order_category":         category,
-					"algo_type":              string(algoType),
-					"is_triggered":           a.IsTriggered,
-					"is_activated":           a.IsActivated,
-					"root_algo_order_id":     string(a.RootAlgoOrderID),
-					"parent_algo_order_id":   string(a.ParentAlgoOrderID),
-					"root_algo_order_status": a.RootAlgoOrderStatus,
-					"order_tag":              a.OrderTag,
-					"fee_asset":              a.FeeAsset,
-				},
-			}
-
-			if a.CreatedTime > 0 {
-				order.CreatedAt = time.UnixMilli(a.CreatedTime)
-			}
-
-			if a.UpdatedTime > 0 {
-				order.UpdatedAt = time.UnixMilli(a.UpdatedTime)
-			}
-
-			orders = append(orders, order)
-		}
-
-		for _, child := range a.ChildOrders {
-			appendAlgoOrder(child, "algo_child")
-		}
+		orders = append(orders, mapOrderlyOrderRow(o))
 	}
 
 	for _, a := range algoOrdersResp.Data.Rows {
-		appendAlgoOrder(a, "algo")
+		orders = appendOrderlyAlgoOrder(orders, a, "algo")
 	}
 
 	respExtra := map[string]any{}

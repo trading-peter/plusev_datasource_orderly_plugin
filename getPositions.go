@@ -2,12 +2,73 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	ex "github.com/plusev-terminal/go-plugin-common/v2/datasrc/exchange"
 	acct "github.com/plusev-terminal/go-plugin-common/v2/datasrc/exchange/account"
 	"github.com/plusev-terminal/go-plugin-common/v2/plugin"
+	"github.com/trading-peter/plusev_datasource_orderly_plugin/orderly"
 )
+
+// mapOrderlyPositions normalizes /v1/positions rows into open positions.
+// Orderly returns a row for every symbol the account ever traded, flat ones
+// included (position_qty 0); a flat row is not an open position and is
+// skipped, so a closed position reads as absent — the same as on every other
+// venue. position_qty is signed (negative = short); the contract's Quantity
+// is absolute and Side carries the direction.
+func mapOrderlyPositions(rows []orderly.PositionRow) []acct.Position {
+	positions := make([]acct.Position, 0, len(rows))
+
+	for _, row := range rows {
+		if row.PositionQty == 0 {
+			continue
+		}
+
+		side := "long"
+		if row.PositionQty < 0 {
+			side = "short"
+		}
+
+		estPnL := ""
+		if row.MarkPrice != 0 && row.AverageOpenPrice != 0 {
+			estPnL = fmt.Sprintf("%.15g", (row.MarkPrice-row.AverageOpenPrice)*row.PositionQty)
+		}
+
+		positions = append(positions, acct.Position{
+			Symbol:           row.Symbol,
+			Side:             side,
+			Quantity:         fmt.Sprintf("%.15g", math.Abs(row.PositionQty)),
+			EntryPrice:       fmt.Sprintf("%.15g", row.AverageOpenPrice),
+			MarkPrice:        fmt.Sprintf("%.15g", row.MarkPrice),
+			UnrealizedPnL:    estPnL,
+			UnsettledPnL:     fmt.Sprintf("%.15g", row.UnsettledPnl),
+			LiquidationPrice: fmt.Sprintf("%.15g", row.EstLiqPrice),
+			Leverage:         int(row.Leverage),
+			IsIsolated:       false,
+			Components: map[string]string{
+				"pnl_24h":                  fmt.Sprintf("%.15g", row.Pnl24H),
+				"fee_24h":                  fmt.Sprintf("%.15g", row.Fee24H),
+				"cost_position":            fmt.Sprintf("%.15g", row.CostPosition),
+				"settle_price":             fmt.Sprintf("%.15g", row.SettlePrice),
+				"pending_long_qty":         fmt.Sprintf("%.15g", row.PendingLongQty),
+				"pending_short_qty":        fmt.Sprintf("%.15g", row.PendingShortQty),
+				"imr":                      fmt.Sprintf("%.15g", row.Imr),
+				"mmr":                      fmt.Sprintf("%.15g", row.Mmr),
+				"imr_withdraw_orders":      fmt.Sprintf("%.15g", row.IMRWithdrawOrders),
+				"mmr_with_orders":          fmt.Sprintf("%.15g", row.MMRWithOrders),
+				"last_sum_unitary_funding": fmt.Sprintf("%.15g", row.LastSumUnitaryFunding),
+			},
+			Extra: map[string]any{
+				"timestamp":    row.Timestamp,
+				"updated_time": row.UpdatedTime,
+				"seq":          row.Seq,
+			},
+		})
+	}
+
+	return positions
+}
 
 func (p *OrderlyPlugin) handleGetPositions(params map[string]any) plugin.Response {
 	if p.client == nil {
@@ -42,54 +103,8 @@ func (p *OrderlyPlugin) handleGetPositions(params map[string]any) plugin.Respons
 		fetchedAt = time.UnixMilli(posResp.Timestamp)
 	}
 
-	positions := make([]acct.Position, 0, len(posResp.Data.Rows))
-	for _, row := range posResp.Data.Rows {
-		side := ""
-		if row.PositionQty > 0 {
-			side = "long"
-		} else if row.PositionQty < 0 {
-			side = "short"
-		}
-
-		estPnL := ""
-		if row.PositionQty != 0 && row.MarkPrice != 0 && row.AverageOpenPrice != 0 {
-			estPnL = fmt.Sprintf("%.15g", (row.MarkPrice-row.AverageOpenPrice)*row.PositionQty)
-		}
-
-		positions = append(positions, acct.Position{
-			Symbol:           row.Symbol,
-			Side:             side,
-			Quantity:         fmt.Sprintf("%.15g", row.PositionQty),
-			EntryPrice:       fmt.Sprintf("%.15g", row.AverageOpenPrice),
-			MarkPrice:        fmt.Sprintf("%.15g", row.MarkPrice),
-			UnrealizedPnL:    estPnL,
-			UnsettledPnL:     fmt.Sprintf("%.15g", row.UnsettledPnl),
-			LiquidationPrice: fmt.Sprintf("%.15g", row.EstLiqPrice),
-			Leverage:         int(row.Leverage),
-			IsIsolated:       false,
-			Components: map[string]string{
-				"pnl_24h":                  fmt.Sprintf("%.15g", row.Pnl24H),
-				"fee_24h":                  fmt.Sprintf("%.15g", row.Fee24H),
-				"cost_position":            fmt.Sprintf("%.15g", row.CostPosition),
-				"settle_price":             fmt.Sprintf("%.15g", row.SettlePrice),
-				"pending_long_qty":         fmt.Sprintf("%.15g", row.PendingLongQty),
-				"pending_short_qty":        fmt.Sprintf("%.15g", row.PendingShortQty),
-				"imr":                      fmt.Sprintf("%.15g", row.Imr),
-				"mmr":                      fmt.Sprintf("%.15g", row.Mmr),
-				"imr_withdraw_orders":      fmt.Sprintf("%.15g", row.IMRWithdrawOrders),
-				"mmr_with_orders":          fmt.Sprintf("%.15g", row.MMRWithOrders),
-				"last_sum_unitary_funding": fmt.Sprintf("%.15g", row.LastSumUnitaryFunding),
-			},
-			Extra: map[string]any{
-				"timestamp":    row.Timestamp,
-				"updated_time": row.UpdatedTime,
-				"seq":          row.Seq,
-			},
-		})
-	}
-
 	scope := acct.PositionScope{
-		Positions: positions,
+		Positions: mapOrderlyPositions(posResp.Data.Rows),
 		Extra:     map[string]any{},
 	}
 

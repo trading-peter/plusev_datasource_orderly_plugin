@@ -10,14 +10,16 @@ import (
 
 // wantRules pins the manifest rules table to Orderly's published budgets
 // (retrieved 2026-10-31; per-page source URLs in network.go). Burst stays
-// 0 (= full window, SDK default) everywhere: the docs publish per-window
-// quotas and no smaller bucket. Methods stays nil on rules covering every
-// method; paths whose budget differs per method are split into one rule
-// per budget, each carrying the uppercase methods it matches.
+// 0 (= full window, SDK default) everywhere except kline-history, whose
+// burst 2 keeps the non-trading share of the bucket inside Orderly's
+// per-rolling-window count (see network.go). Methods stays nil on rules
+// covering every method; paths whose budget differs per method are split
+// into one rule per budget, each carrying the uppercase methods it
+// matches.
 var wantRules = []m.RateLimitRule{
 	{ID: "public-info", Limit: 10, WindowMs: time.Second.Milliseconds(), Paths: []string{"/v1/public/info"}},
 	{ID: "kline", Limit: 10, WindowMs: time.Second.Milliseconds(), Paths: []string{"/v1/kline"}},
-	{ID: "kline-history", Limit: 5, WindowMs: (10 * time.Second).Milliseconds(), Paths: []string{"/v1/tv/kline_history"}},
+	{ID: "kline-history", Limit: 5, WindowMs: (10 * time.Second).Milliseconds(), Burst: 2, Paths: []string{"/v1/tv/kline_history"}},
 	{ID: "orders", Limit: 10, WindowMs: time.Second.Milliseconds(), Scope: m.RateLimitScopeCredential, Paths: []string{"/v1/order", "/v1/client/order"}},
 	{ID: "algo-order-create", Limit: 1, WindowMs: time.Second.Milliseconds(), Scope: m.RateLimitScopeCredential, Paths: []string{"/v1/algo/order"}, Methods: []string{"POST"}},
 	{ID: "algo-orders", Limit: 5, WindowMs: time.Second.Milliseconds(), Scope: m.RateLimitScopeCredential, Paths: []string{"/v1/algo/order", "/v1/algo/orders", "/v1/algo/client/order"}, Methods: []string{"GET", "DELETE"}},
@@ -55,8 +57,8 @@ func TestManifestRateLimits(t *testing.T) {
 				if got.ID != want.ID || got.Limit != want.Limit || got.WindowMs != want.WindowMs {
 					t.Errorf("rule %d drifted: got %+v, want id=%s limit=%d windowMs=%d", i, got, want.ID, want.Limit, want.WindowMs)
 				}
-				if got.Burst != 0 || got.PerKeyEnabled || got.CostWeighted {
-					t.Errorf("rule %d shape drifted (want burst 0, not per-key, not weighted): %+v", i, got)
+				if got.Burst != want.Burst || got.PerKeyEnabled || got.CostWeighted {
+					t.Errorf("rule %d shape drifted (want burst %d, not per-key, not weighted): %+v", i, want.Burst, got)
 				}
 				if got.Scope != want.Scope {
 					t.Errorf("rule %d scope drifted: got %q, want %q", i, got.Scope, want.Scope)
